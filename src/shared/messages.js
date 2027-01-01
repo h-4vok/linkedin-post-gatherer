@@ -41,8 +41,7 @@ export const COPY_TEXT = {
     copyFailed: "Copy failed. Use manual selection from the activity list.",
     capturedPosts: (count) => `Captured ${count} new posts.`,
     detectedReposts: (count) => `Detected ${count} reposts so far.`,
-    feedStats: (count, repostCount) =>
-      `Collected ${count} posts total, ${repostCount} reposts.`,
+    feedStats: (count, repostCount) => `Collected ${count} posts total, ${repostCount} reposts.`,
     aiChunkRunning: (current, total) => `AI validation chunk ${current}/${total} running.`,
     aiChunkBackingOff: (current, total) =>
       `AI validation backing off before retrying chunk ${current}/${total}.`,
