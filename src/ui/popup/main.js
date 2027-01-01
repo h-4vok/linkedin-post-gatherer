@@ -95,8 +95,7 @@ resetDebugButton?.addEventListener("click", async () => {
       throw new Error(response?.error || COPY_TEXT.errors.failedToResetDebug);
     }
 
-    popupFeedback.textContent =
-      COPY_TEXT.popup.currentTabCleared;
+    popupFeedback.textContent = COPY_TEXT.popup.currentTabCleared;
   } catch (error) {
     popupFeedback.textContent = error.message;
   } finally {

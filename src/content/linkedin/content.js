@@ -90,8 +90,7 @@ import {
       copyFailed: "Copy failed. Use manual selection from the activity list.",
       capturedPosts: (count) => `Captured ${count} new posts.`,
       detectedReposts: (count) => `Detected ${count} reposts so far.`,
-      feedStats: (count, repostCount) =>
-        `Collected ${count} posts total, ${repostCount} reposts.`,
+      feedStats: (count, repostCount) => `Collected ${count} posts total, ${repostCount} reposts.`,
       aiChunkRunning: (current, total) => `AI validation chunk ${current}/${total} running.`,
       aiChunkBackingOff: (current, total) =>
         `AI validation backing off before retrying chunk ${current}/${total}.`,
@@ -260,7 +259,7 @@ import {
   function handleRuntimeMessage(message, _sender, sendResponse) {
     if (message?.type === MESSAGE_TYPES.countUpdated) {
       if ((message.count || 0) > uiState.count) {
-      pushActivity(COPY_TEXT.activity.capturedPosts((message.count || 0) - uiState.count));
+        pushActivity(COPY_TEXT.activity.capturedPosts((message.count || 0) - uiState.count));
       }
 
       if ((message.repostCount || 0) > uiState.repostCount) {
