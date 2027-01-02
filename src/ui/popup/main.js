@@ -1,4 +1,8 @@
-import { AI_DEFAULT_CONFIG, MESSAGE_TYPES } from "../../shared/constants.js";
+import {
+  AI_DEFAULT_CONFIG,
+  AI_PRIORITIZATION_DEFAULT_CONFIG,
+  MESSAGE_TYPES,
+} from "../../shared/constants.js";
 import { COPY_TEXT } from "../../shared/messages.js";
 import "./style.css";
 
@@ -8,6 +12,12 @@ const aiModelInput = document.querySelector("#ai-model");
 const aiSystemInstructionInput = document.querySelector("#ai-system-instruction");
 const saveAiConfigButton = document.querySelector("#save-ai-config");
 const resetAiPromptButton = document.querySelector("#reset-ai-prompt");
+const prioritizationModelInput = document.querySelector("#prioritization-model");
+const prioritizationSystemInstructionInput = document.querySelector(
+  "#prioritization-system-instruction"
+);
+const savePrioritizationConfigButton = document.querySelector("#save-prioritization-config");
+const resetPrioritizationPromptButton = document.querySelector("#reset-prioritization-prompt");
 const resetDebugButton = document.querySelector("#reset-debug-data");
 const captureFeedDumpButton = document.querySelector("#capture-feed-dump");
 const previewIgnoredButton = document.querySelector("#preview-ignored-json");
@@ -45,6 +55,23 @@ resetAiPromptButton?.addEventListener("click", async () => {
   });
 });
 
+savePrioritizationConfigButton?.addEventListener("click", async () => {
+  await savePrioritizationConfig({
+    feedbackText: COPY_TEXT.popup.savingPrioritizationConfig,
+    successText: COPY_TEXT.popup.prioritizationConfigSaved,
+    button: savePrioritizationConfigButton,
+  });
+});
+
+resetPrioritizationPromptButton?.addEventListener("click", async () => {
+  prioritizationSystemInstructionInput.value = AI_PRIORITIZATION_DEFAULT_CONFIG.systemInstruction;
+  await savePrioritizationConfig({
+    feedbackText: COPY_TEXT.popup.resettingPrioritizationPrompt,
+    successText: COPY_TEXT.popup.prioritizationPromptReset,
+    button: resetPrioritizationPromptButton,
+  });
+});
+
 async function saveAiConfig({ feedbackText, successText, button }) {
   saveAiConfigButton.disabled = true;
   resetAiPromptButton.disabled = true;
@@ -76,6 +103,35 @@ async function saveAiConfig({ feedbackText, successText, button }) {
   }
 }
 
+async function savePrioritizationConfig({ feedbackText, successText, button }) {
+  savePrioritizationConfigButton.disabled = true;
+  resetPrioritizationPromptButton.disabled = true;
+  popupFeedback.textContent = feedbackText;
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.setAiPrioritizationConfig,
+      config: {
+        model: prioritizationModelInput.value,
+        systemInstruction: prioritizationSystemInstructionInput.value,
+      },
+    });
+
+    if (!response?.ok) {
+      throw new Error(response?.error || COPY_TEXT.errors.failedToSavePrioritizationConfig);
+    }
+
+    renderPrioritizationConfig(response.config);
+    popupFeedback.textContent = successText;
+  } catch (error) {
+    popupFeedback.textContent = error.message;
+  } finally {
+    savePrioritizationConfigButton.disabled = false;
+    resetPrioritizationPromptButton.disabled = false;
+    button?.focus();
+  }
+}
+
 resetDebugButton?.addEventListener("click", async () => {
   if (activeTabId == null || !isLinkedInTab(activeTabUrl)) {
     popupFeedback.textContent = COPY_TEXT.popup.openLinkedInTabReset;
@@ -95,8 +151,7 @@ resetDebugButton?.addEventListener("click", async () => {
       throw new Error(response?.error || COPY_TEXT.errors.failedToResetDebug);
     }
 
-    popupFeedback.textContent =
-      COPY_TEXT.popup.currentTabCleared;
+    popupFeedback.textContent = COPY_TEXT.popup.currentTabCleared;
   } catch (error) {
     popupFeedback.textContent = error.message;
   } finally {
@@ -133,10 +188,18 @@ async function hydratePopup() {
   activeTabId = tab?.id ?? null;
   activeTabUrl = tab?.url || "";
 
-  const aiConfigResponse = await chrome.runtime.sendMessage({
-    type: MESSAGE_TYPES.getAiConfig,
-  });
+  const [aiConfigResponse, prioritizationConfigResponse] = await Promise.all([
+    chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.getAiConfig,
+    }),
+    chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.getAiPrioritizationConfig,
+    }),
+  ]);
   renderAiConfig(aiConfigResponse?.config || AI_DEFAULT_CONFIG);
+  renderPrioritizationConfig(
+    prioritizationConfigResponse?.config || AI_PRIORITIZATION_DEFAULT_CONFIG
+  );
   await refreshActiveState();
   renderResetStatus();
   renderDebugToolState();
@@ -147,6 +210,12 @@ function renderAiConfig(config) {
   aiApiKeyInput.value = config?.apiKey || "";
   aiModelInput.value = config?.model || AI_DEFAULT_CONFIG.model;
   aiSystemInstructionInput.value = config?.systemInstruction || AI_DEFAULT_CONFIG.systemInstruction;
+}
+
+function renderPrioritizationConfig(config) {
+  prioritizationModelInput.value = config?.model || AI_PRIORITIZATION_DEFAULT_CONFIG.model;
+  prioritizationSystemInstructionInput.value =
+    config?.systemInstruction || AI_PRIORITIZATION_DEFAULT_CONFIG.systemInstruction;
 }
 
 function renderResetStatus() {
@@ -350,3 +419,4 @@ async function copyPreviewText() {
 function isLinkedInTab(url) {
   return /^https:\/\/www\.linkedin\.com\//i.test(url || "");
 }
+

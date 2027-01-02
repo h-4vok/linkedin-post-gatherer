@@ -65,6 +65,42 @@
         </div>
       </section>
 
+      <section class="activity-panel">
+        <div class="activity-header">
+          <span class="section-label">AI prioritization</span>
+        </div>
+        <div class="field-group">
+          <div class="grid-2">
+            <label class="field">
+              <span>Model</span>
+              <input id="prioritization-model" type="text" value="gemini-2.5-flash" />
+            </label>
+            <div class="field field-note">
+              <span>Scope</span>
+              <p class="status-copy">
+                Shares the validation API key, but uses its own model and prompt/profile.
+              </p>
+            </div>
+          </div>
+          <label class="field field-textarea">
+            <span>System instruction</span>
+            <textarea
+              id="prioritization-system-instruction"
+              rows="8"
+              placeholder="Enter custom prioritization instructions for the business profile..."
+            ></textarea>
+          </label>
+          <div class="ai-config-actions">
+            <button id="reset-prioritization-prompt" type="button" class="secondary-button">
+              Reset Prioritization Prompt
+            </button>
+            <button id="save-prioritization-config" type="button" class="primary-button">
+              Save prioritization configuration
+            </button>
+          </div>
+        </div>
+      </section>
+
       <div class="grid-2-sections">
         <section class="activity-panel">
           <div class="activity-header">
@@ -120,3 +156,4 @@
     <script type="module" src="/src/ui/popup/main.js"></script>
   </body>
 </html>
+

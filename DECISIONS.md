@@ -180,3 +180,33 @@ Run Gemini validation in the background service worker as a manual post-processi
   - Preserves traceability in exported data even when Gemini is unavailable.
 - Tradeoff:
   - Large batches still need chunk sizing discipline and careful prompt shaping.
+
+## ADR-0008: Keep AI prioritization as a separate post-validation pass
+
+### Status
+
+Accepted
+
+### Context
+
+The repository now needs a second Gemini decision after relevance validation: rank only the posts already marked as interested, with a stricter business profile and a top-5/selective outcome.
+
+### Decision
+
+Run AI prioritization as a separate manual or `Run Full` post-validation pass in the background service worker:
+
+- reuse the validation API key and enable flag
+- store prioritization model and prompt/profile separately from validation config
+- only consider posts already marked `interest_validation.status = "interested"`
+- write the final ranking as an optional root-level `ranking` field on the exported posts
+- keep ranking updates atomic so invalid model output does not partially contaminate the export
+
+### Consequences
+
+- Positive:
+  - Keeps relevance scoring and business prioritization decoupled.
+  - Lets the operator tune model and prompt for their business profile without changing validation behavior.
+  - Preserves the previous capture/enrichment/validation state when prioritization fails or needs to be retried.
+- Tradeoff:
+  - Adds another Gemini configuration surface and another operational step before export.
+

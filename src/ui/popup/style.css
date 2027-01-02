@@ -94,6 +94,15 @@ h1 {
   margin: 0;
 }
 
+.field-note {
+  align-content: start;
+}
+
+.field-note .status-copy {
+  padding: 12px 0 0;
+  font-size: 13px;
+}
+
 .field-group {
   display: grid;
   gap: 16px;
@@ -276,3 +285,4 @@ button:disabled {
   display: flex;
   justify-content: flex-end;
 }
+

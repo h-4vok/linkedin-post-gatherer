@@ -1,5 +1,5 @@
 function pickExportFields(item) {
-  return {
+  const nextItem = {
     link: item?.link || null,
     author: item?.author || null,
     author_profile_url: item?.author_profile_url || null,
@@ -16,6 +16,14 @@ function pickExportFields(item) {
     reaction_count_text: item?.reaction_count_text || null,
     interest_validation: item?.interest_validation || null,
   };
+
+  const ranking = getValidRanking(item?.ranking);
+
+  if (ranking != null) {
+    nextItem.ranking = ranking;
+  }
+
+  return nextItem;
 }
 
 export function toRawExportItem(item) {
@@ -53,3 +61,8 @@ export function buildResultFilename(date = new Date()) {
 
   return `linkedin_crawl_result_${timestamp}-${time}.json`;
 }
+
+function getValidRanking(ranking) {
+  return Number.isInteger(ranking) && ranking > 0 ? ranking : null;
+}
+

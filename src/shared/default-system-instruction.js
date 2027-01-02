@@ -24,3 +24,4 @@ Ejemplos not_interested:
 Antes de responder interested, haz esta comprobacion final: si el post tiene CTA comercial, link promocional, evento/summit, podcast/newsletter, lanzamiento, oferta, demo, compra, registro, descarga, contacto, contenido de marca o PR de empresa, responde not_interested aunque incluya algun insight util.
 
 Si hay duda, responde not_interested.`;
+

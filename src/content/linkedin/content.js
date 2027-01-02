@@ -48,6 +48,7 @@ import {
     crawl: "crawl",
     enrichment: "enrichment",
     ai: "ai",
+    prioritization: "prioritization",
   };
   const SCROLL_STEP_MIN = 400;
   const SCROLL_STEP_MAX = 600;
@@ -58,6 +59,15 @@ import {
   const ACTIVITY_LIMIT = 500;
   const TARGET_PRESETS = [25, 50, 100];
   const AI_QUEUE_PHASES = {
+    idle: "idle",
+    running: "running",
+    backingOff: "backing-off",
+    completed: "completed",
+    failed: "failed",
+    cancelled: "cancelled",
+    configError: "config-error",
+  };
+  const PRIORITIZATION_QUEUE_PHASES = {
     idle: "idle",
     running: "running",
     backingOff: "backing-off",
@@ -90,8 +100,7 @@ import {
       copyFailed: "Copy failed. Use manual selection from the activity list.",
       capturedPosts: (count) => `Captured ${count} new posts.`,
       detectedReposts: (count) => `Detected ${count} reposts so far.`,
-      feedStats: (count, repostCount) =>
-        `Collected ${count} posts total, ${repostCount} reposts.`,
+      feedStats: (count, repostCount) => `Collected ${count} posts total, ${repostCount} reposts.`,
       aiChunkRunning: (current, total) => `AI validation chunk ${current}/${total} running.`,
       aiChunkBackingOff: (current, total) =>
         `AI validation backing off before retrying chunk ${current}/${total}.`,
@@ -111,6 +120,9 @@ import {
       aiValidationRequested: "AI validation requested.",
       aiValidationStarted: "AI validation started.",
       aiValidationCancelled: "AI validation cancellation requested.",
+      prioritizationRequested: "AI prioritization requested.",
+      prioritizationStarted: "AI prioritization started.",
+      prioritizationCancelled: "AI prioritization cancellation requested.",
       targetUpdated: (targetCount) => `Target updated to ${targetCount}.`,
       startRequested: "Start requested.",
       crawlerStarted: "Crawler started.",
@@ -119,6 +131,41 @@ import {
       stopRequested: "Stop requested.",
       crawlerStopRequested: "Crawler stop requested.",
       debugResetCompleted: "Debug reset completed.",
+    },
+    errors: {
+      failedToSaveAiConfig: "Failed to save AI config",
+      failedToResetDebug: "Failed to reset current tab data",
+      failedToCaptureFeedDump: "Failed to capture feed dump",
+      failedToBuildPreview: "Failed to build preview",
+      failedToBuildIgnoredPreview: "Failed to build ignored-posts preview",
+      failedToDownloadResult: "Failed to download result.",
+      failedToStartEnrichment: "Failed to start enrichment.",
+      failedToCancelEnrichment: "Failed to cancel enrichment.",
+      failedToStartAiValidation: "Failed to start AI validation.",
+      failedToCancelAiValidation: "Failed to cancel AI validation.",
+      failedToStartAiPrioritization: "Failed to start AI prioritization.",
+      failedToCancelAiPrioritization: "Failed to cancel AI prioritization.",
+      failedToUpdateTarget: "Failed to update target.",
+      failedToStartCrawler: "Failed to start crawler.",
+      failedToResumeFullRun: "Failed to resume Run Full.",
+      failedToStopCrawler: "Failed to stop crawler.",
+    },
+    prioritization: {
+      validationIncomplete: "Wait for AI validation to finish before running prioritization.",
+      noCandidates: "No interested posts to prioritize.",
+      configNeedsAttention: "AI prioritization config needs attention.",
+      startingBulkRun: "Starting AI prioritization bulk run.",
+      prioritizationStarted: (posts) => `AI prioritization started for ${posts} posts.`,
+      prioritizationCompleted: (selectedCount, totalPosts) =>
+        `AI prioritization completed. selected: ${selectedCount} / ${totalPosts}.`,
+      running: "Running AI prioritization.",
+      backingOff: (seconds) =>
+        `AI prioritization waiting ${seconds}s before retry due to provider overload.`,
+      cancelled: "AI prioritization was cancelled.",
+      cancellationRequested: "AI prioritization cancellation requested.",
+      failed: "AI prioritization failed.",
+      failedToStart: "Failed to start AI prioritization.",
+      failedToCancel: "Failed to cancel AI prioritization.",
     },
   };
 
@@ -145,6 +192,8 @@ import {
     debugFeedDumpRequest: "collector/debug-feed-dump-request",
     aiValidationStartRequest: "collector/ai-validation-start-request",
     aiValidationCancelRequest: "collector/ai-validation-cancel-request",
+    aiPrioritizationStartRequest: "collector/ai-prioritization-start-request",
+    aiPrioritizationCancelRequest: "collector/ai-prioritization-cancel-request",
     profileExtractRequest: "collector/profile-extract-request",
     aiActivity: "collector/ai-activity",
   };
@@ -168,6 +217,7 @@ import {
     enrichment: createEmptyEnrichmentState(),
     aiCounts: createEmptyAiCounts(),
     aiQueue: createEmptyAiQueueState(),
+    prioritizationQueue: createEmptyPrioritizationQueueState(),
     fullRun: createEmptyFullRunState(),
     panelPosition: { ...DEFAULT_PANEL_POSITION },
     panelMinimized: false,
@@ -182,6 +232,7 @@ import {
   let activeFeedContainer = null;
   let extensionContextAvailable = true;
   let aiBackoffTicker = null;
+  let prioritizationBackoffTicker = null;
 
   void bootstrapCollector();
 
@@ -229,7 +280,12 @@ import {
     uiState.enrichment = mergeEnrichmentState(response?.state?.enrichment);
     uiState.aiCounts = mergeAiCounts(response?.state?.aiCounts);
     uiState.aiQueue = mergeAiQueueState(response?.state?.aiQueue);
+    uiState.prioritizationQueue = mergePrioritizationQueueState(
+      response?.state?.prioritizationQueue
+    );
     uiState.fullRun = mergeFullRunState(response?.state?.fullRun);
+    syncAiBackoffTicker(uiState.aiQueue.phase);
+    syncPrioritizationBackoffTicker(uiState.prioritizationQueue.phase);
     uiState.panelPosition = clampPanelPosition(
       stored[STORAGE_KEYS.panelPosition] || DEFAULT_PANEL_POSITION,
       { minimized: stored[STORAGE_KEYS.panelMinimized] || false }
@@ -260,7 +316,7 @@ import {
   function handleRuntimeMessage(message, _sender, sendResponse) {
     if (message?.type === MESSAGE_TYPES.countUpdated) {
       if ((message.count || 0) > uiState.count) {
-      pushActivity(COPY_TEXT.activity.capturedPosts((message.count || 0) - uiState.count));
+        pushActivity(COPY_TEXT.activity.capturedPosts((message.count || 0) - uiState.count));
       }
 
       if ((message.repostCount || 0) > uiState.repostCount) {
@@ -287,13 +343,17 @@ import {
       uiState.enrichment = mergeEnrichmentState(message.enrichment);
       const nextAiCounts = mergeAiCounts(message.aiCounts);
       const nextAiQueue = mergeAiQueueState(message.aiQueue);
+      const nextPrioritizationQueue = mergePrioritizationQueueState(message.prioritizationQueue);
       const nextFullRun = mergeFullRunState(message.fullRun);
 
       appendAiActivity(nextAiCounts, nextAiQueue);
+      appendPrioritizationActivity(nextPrioritizationQueue);
       appendFullRunActivity(nextFullRun);
       syncAiBackoffTicker(nextAiQueue.phase);
+      syncPrioritizationBackoffTicker(nextPrioritizationQueue.phase);
       uiState.aiCounts = nextAiCounts;
       uiState.aiQueue = nextAiQueue;
+      uiState.prioritizationQueue = nextPrioritizationQueue;
       uiState.fullRun = nextFullRun;
 
       if (
@@ -364,6 +424,7 @@ import {
       uiState.enrichment = mergeEnrichmentState(null);
       uiState.aiCounts = mergeAiCounts(null);
       uiState.aiQueue = mergeAiQueueState(null);
+      uiState.prioritizationQueue = mergePrioritizationQueueState(null);
       uiState.fullRun = mergeFullRunState(null);
       uiState.activityItems = ["Debug reset completed."];
       renderPanel();
@@ -643,6 +704,20 @@ import {
     };
   }
 
+  function createEmptyPrioritizationQueueState() {
+    return {
+      phase: PRIORITIZATION_QUEUE_PHASES.idle,
+      retryAfterUntil: null,
+      lastRequestAt: null,
+      lastError: null,
+      totalPosts: 0,
+      processedPosts: 0,
+      selectedCount: 0,
+      attempts: 0,
+      lastMessage: null,
+    };
+  }
+
   function createEmptyFullRunState() {
     return {
       status: FULL_RUN_STATES.idle,
@@ -664,6 +739,13 @@ import {
     return {
       ...createEmptyAiQueueState(),
       ...(aiQueue || {}),
+    };
+  }
+
+  function mergePrioritizationQueueState(prioritizationQueue) {
+    return {
+      ...createEmptyPrioritizationQueueState(),
+      ...(prioritizationQueue || {}),
     };
   }
 
@@ -741,6 +823,73 @@ import {
 
     if ((nextAiCounts.unresolved || 0) > (uiState.aiCounts.unresolved || 0)) {
       pushActivity(COPY_TEXT.activity.aiMarkedUnresolved);
+    }
+  }
+
+  function appendPrioritizationActivity(nextPrioritizationQueue) {
+    if (!nextPrioritizationQueue) {
+      return;
+    }
+
+    if (
+      nextPrioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.running &&
+      (uiState.prioritizationQueue.phase !== PRIORITIZATION_QUEUE_PHASES.running ||
+        nextPrioritizationQueue.lastRequestAt !== uiState.prioritizationQueue.lastRequestAt)
+    ) {
+      pushActivity(
+        COPY_TEXT.prioritization.prioritizationStarted(nextPrioritizationQueue.totalPosts || 0)
+      );
+    }
+
+    if (
+      nextPrioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.backingOff &&
+      (uiState.prioritizationQueue.phase !== PRIORITIZATION_QUEUE_PHASES.backingOff ||
+        nextPrioritizationQueue.retryAfterUntil !== uiState.prioritizationQueue.retryAfterUntil)
+    ) {
+      const retryAfterUntilMs = new Date(nextPrioritizationQueue.retryAfterUntil).getTime();
+      const retrySeconds =
+        Number.isFinite(retryAfterUntilMs) && retryAfterUntilMs > Date.now()
+          ? Math.max(1, Math.ceil((retryAfterUntilMs - Date.now()) / 1000))
+          : 60;
+      pushActivity(COPY_TEXT.prioritization.backingOff(retrySeconds));
+    }
+
+    if (
+      nextPrioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.configError &&
+      nextPrioritizationQueue.lastError &&
+      nextPrioritizationQueue.lastError !== uiState.prioritizationQueue.lastError
+    ) {
+      pushActivity(COPY_TEXT.prioritization.configNeedsAttention);
+    }
+
+    if (
+      nextPrioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.completed &&
+      uiState.prioritizationQueue.phase !== PRIORITIZATION_QUEUE_PHASES.completed
+    ) {
+      if ((nextPrioritizationQueue.selectedCount || 0) > 0) {
+        pushActivity(
+          COPY_TEXT.prioritization.prioritizationCompleted(
+            nextPrioritizationQueue.selectedCount || 0,
+            nextPrioritizationQueue.totalPosts || 0
+          )
+        );
+      } else {
+        pushActivity(COPY_TEXT.prioritization.noCandidates);
+      }
+    }
+
+    if (
+      nextPrioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.failed &&
+      uiState.prioritizationQueue.phase !== PRIORITIZATION_QUEUE_PHASES.failed
+    ) {
+      pushActivity(COPY_TEXT.prioritization.failed);
+    }
+
+    if (
+      nextPrioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.cancelled &&
+      uiState.prioritizationQueue.phase !== PRIORITIZATION_QUEUE_PHASES.cancelled
+    ) {
+      pushActivity(COPY_TEXT.prioritization.cancelled);
     }
   }
 
@@ -867,6 +1016,80 @@ import {
     return formatAiSummary();
   }
 
+  function formatPrioritizationQueuePhase(phase) {
+    switch (phase) {
+      case PRIORITIZATION_QUEUE_PHASES.running:
+        return "Running";
+      case PRIORITIZATION_QUEUE_PHASES.backingOff:
+        return "Backing off";
+      case PRIORITIZATION_QUEUE_PHASES.completed:
+        return "Completed";
+      case PRIORITIZATION_QUEUE_PHASES.failed:
+        return "Failed";
+      case PRIORITIZATION_QUEUE_PHASES.cancelled:
+        return "Cancelled";
+      case PRIORITIZATION_QUEUE_PHASES.configError:
+        return "Config error";
+      default:
+        return "Idle";
+    }
+  }
+
+  function formatPrioritizationSummary() {
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.configError) {
+      return uiState.prioritizationQueue.lastError || "Prioritization config needs attention.";
+    }
+
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.backingOff) {
+      return "Backing off. " + formatRetryCountdown(uiState.prioritizationQueue.retryAfterUntil);
+    }
+
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.running) {
+      return (
+        "Prioritizing " +
+        (uiState.prioritizationQueue.processedPosts || 0) +
+        "/" +
+        (uiState.prioritizationQueue.totalPosts || 0) +
+        " interested posts."
+      );
+    }
+
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.failed) {
+      return uiState.prioritizationQueue.lastMessage || "Last prioritization attempt failed.";
+    }
+
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.cancelled) {
+      return uiState.prioritizationQueue.lastMessage || "AI prioritization was cancelled.";
+    }
+
+    if (hasPrioritizationResults()) {
+      if ((uiState.prioritizationQueue.selectedCount || 0) === 0) {
+        return "No interested posts to prioritize.";
+      }
+
+      return (
+        "AI prioritization selected " +
+        (uiState.prioritizationQueue.selectedCount || 0) +
+        " of " +
+        (uiState.prioritizationQueue.totalPosts || 0) +
+        " interested posts."
+      );
+    }
+
+    return "No AI prioritization running.";
+  }
+
+  function formatPrioritizationCopy() {
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.backingOff) {
+      return (
+        "AI prioritization paused due to rate limit. " +
+        formatRetryCountdown(uiState.prioritizationQueue.retryAfterUntil)
+      );
+    }
+
+    return formatPrioritizationSummary();
+  }
+
   function formatRetryCountdown(retryAfterUntil) {
     if (!retryAfterUntil) {
       return "Retry in 60s.";
@@ -897,6 +1120,17 @@ import {
     return getAiDoneCount() > 0;
   }
 
+  function getPrioritizationDoneCount() {
+    return Number(uiState.prioritizationQueue.selectedCount || 0);
+  }
+
+  function hasPrioritizationResults() {
+    return (
+      getPrioritizationDoneCount() > 0 ||
+      uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.completed
+    );
+  }
+
   function syncAiBackoffTicker(phase) {
     const shouldTick = phase === AI_QUEUE_PHASES.backingOff;
 
@@ -910,6 +1144,27 @@ import {
       aiBackoffTicker = window.setInterval(() => {
         if (uiState.aiQueue.phase !== AI_QUEUE_PHASES.backingOff) {
           syncAiBackoffTicker(uiState.aiQueue.phase);
+          return;
+        }
+
+        renderPanel();
+      }, 1000);
+    }
+  }
+
+  function syncPrioritizationBackoffTicker(phase) {
+    const shouldTick = phase === PRIORITIZATION_QUEUE_PHASES.backingOff;
+
+    if (!shouldTick && prioritizationBackoffTicker) {
+      window.clearInterval(prioritizationBackoffTicker);
+      prioritizationBackoffTicker = null;
+      return;
+    }
+
+    if (shouldTick && !prioritizationBackoffTicker) {
+      prioritizationBackoffTicker = window.setInterval(() => {
+        if (uiState.prioritizationQueue.phase !== PRIORITIZATION_QUEUE_PHASES.backingOff) {
+          syncPrioritizationBackoffTicker(uiState.prioritizationQueue.phase);
           return;
         }
 
@@ -2455,7 +2710,8 @@ import {
         .harvester-start,
         .harvester-download-result,
         .harvester-enrichment-run,
-        .harvester-ai-run {
+        .harvester-ai-run,
+        .harvester-prioritization-run {
           background: #2563eb;
           color: #ffffff;
           border-color: #2563eb;
@@ -2463,7 +2719,8 @@ import {
 
         .harvester-stop,
         .harvester-enrichment-cancel,
-        .harvester-ai-cancel {
+        .harvester-ai-cancel,
+        .harvester-prioritization-cancel {
           background: #f8fafc;
           color: #334155;
         }
@@ -2499,13 +2756,15 @@ import {
         }
 
         .harvester-enrichment-grid,
-        .harvester-ai-grid {
+        .harvester-ai-grid,
+        .harvester-prioritization-grid {
           display: grid;
           gap: 4px;
         }
 
         .harvester-enrichment-grid strong,
-        .harvester-ai-grid strong {
+        .harvester-ai-grid strong,
+        .harvester-prioritization-grid strong {
           color: #0f172a;
           font-size: 12px;
           line-height: 1.3;
@@ -2513,7 +2772,8 @@ import {
         }
 
         .harvester-enrichment-status,
-        .harvester-ai-status {
+        .harvester-ai-status,
+        .harvester-prioritization-status {
           color: #2563eb;
         }
 
@@ -2684,6 +2944,12 @@ import {
             <button class="harvester-button harvester-enrichment-cancel" type="button">Cancel Enrichment</button>
             <button class="harvester-button harvester-ai-run" type="button">Run AI validation</button>
             <button class="harvester-button harvester-ai-cancel" type="button">Cancel AI validation</button>
+            <button class="harvester-button harvester-prioritization-run" type="button">
+              Run Prioritization
+            </button>
+            <button class="harvester-button harvester-prioritization-cancel" type="button">
+              Cancel Prioritization
+            </button>
           </div>
           <section class="harvester-activity">
             <div class="harvester-activity-header">
@@ -2694,7 +2960,7 @@ import {
                 aria-label="Copy activity log"
                 title="Copy activity log"
               >
-                ⧉
+                ?
               </button>
             </div>
             <ul class="harvester-activity-log">
@@ -2731,6 +2997,26 @@ import {
               <p class="harvester-ai-error harvester-feedback-copy">Last error: none</p>
             </div>
           </details>
+          <details class="harvester-secondary harvester-prioritization-section">
+            <summary>
+              <span class="harvester-activity-label">AI prioritization</span>
+              <span class="harvester-secondary-summary harvester-prioritization-summary">Idle</span>
+            </summary>
+            <div class="harvester-secondary-content">
+              <div class="harvester-prioritization-grid">
+                <strong class="harvester-prioritization-status">Idle</strong>
+                <strong class="harvester-prioritization-candidates">Candidates 0</strong>
+                <strong class="harvester-prioritization-selected">Selected 0</strong>
+                <strong class="harvester-prioritization-total">Top 0 / 0</strong>
+              </div>
+              <p class="harvester-prioritization-copy harvester-feedback-copy">
+                No AI prioritization running.
+              </p>
+              <p class="harvester-prioritization-error harvester-feedback-copy">
+                Last error: none
+              </p>
+            </div>
+          </details>
           <p class="harvester-feedback" aria-live="polite" hidden></p>
         </div>
         <button class="harvester-chip" type="button" hidden>
@@ -2764,6 +3050,8 @@ import {
       enrichmentCancelButton: shadowRoot.querySelector(".harvester-enrichment-cancel"),
       aiRunButton: shadowRoot.querySelector(".harvester-ai-run"),
       aiCancelButton: shadowRoot.querySelector(".harvester-ai-cancel"),
+      prioritizationRunButton: shadowRoot.querySelector(".harvester-prioritization-run"),
+      prioritizationCancelButton: shadowRoot.querySelector(".harvester-prioritization-cancel"),
       enrichmentSummary: shadowRoot.querySelector(".harvester-enrichment-summary"),
       enrichmentStatus: shadowRoot.querySelector(".harvester-enrichment-status"),
       enrichmentPosts: shadowRoot.querySelector(".harvester-enrichment-posts"),
@@ -2776,6 +3064,13 @@ import {
       aiResults: shadowRoot.querySelector(".harvester-ai-results"),
       aiCopy: shadowRoot.querySelector(".harvester-ai-copy"),
       aiError: shadowRoot.querySelector(".harvester-ai-error"),
+      prioritizationSummary: shadowRoot.querySelector(".harvester-prioritization-summary"),
+      prioritizationStatus: shadowRoot.querySelector(".harvester-prioritization-status"),
+      prioritizationCandidates: shadowRoot.querySelector(".harvester-prioritization-candidates"),
+      prioritizationSelected: shadowRoot.querySelector(".harvester-prioritization-selected"),
+      prioritizationTotal: shadowRoot.querySelector(".harvester-prioritization-total"),
+      prioritizationCopy: shadowRoot.querySelector(".harvester-prioritization-copy"),
+      prioritizationError: shadowRoot.querySelector(".harvester-prioritization-error"),
       feedback: shadowRoot.querySelector(".harvester-feedback"),
       activityCopyButton: shadowRoot.querySelector(".harvester-activity-copy"),
       activityLog: shadowRoot.querySelector(".harvester-activity-log"),
@@ -2826,6 +3121,12 @@ import {
     });
     panel.aiCancelButton.addEventListener("click", function () {
       void cancelAiValidationFromPanel();
+    });
+    panel.prioritizationRunButton.addEventListener("click", function () {
+      void runPrioritizationFromPanel();
+    });
+    panel.prioritizationCancelButton.addEventListener("click", function () {
+      void cancelPrioritizationFromPanel();
     });
     panel.activityCopyButton.addEventListener("click", function () {
       void copyActivityItems();
@@ -2880,8 +3181,11 @@ import {
     panel.enrichmentCancelButton.disabled = fullRunActive || !isEnrichmentRunning();
     panel.aiRunButton.disabled = !canRunAiValidation();
     panel.aiCancelButton.disabled = fullRunActive || !isAiValidationRunning();
+    panel.prioritizationRunButton.disabled = !canRunPrioritization();
+    panel.prioritizationCancelButton.disabled = fullRunActive || !isPrioritizationRunning();
     panel.enrichmentRunButton.textContent = getEnrichmentRunButtonLabel();
     panel.aiRunButton.textContent = getAiRunButtonLabel();
+    panel.prioritizationRunButton.textContent = getPrioritizationRunButtonLabel();
     panel.heroCount.textContent = String(uiState.count);
     panel.heroTarget.textContent = String(uiState.targetCount);
     panel.reposts.textContent = String(uiState.repostCount);
@@ -2920,6 +3224,23 @@ import {
     panel.aiError.textContent = uiState.aiQueue.lastError
       ? "Last error: " + uiState.aiQueue.lastError
       : "Last error: none";
+    panel.prioritizationStatus.textContent = formatPrioritizationQueuePhase(
+      uiState.prioritizationQueue.phase
+    );
+    panel.prioritizationSummary.textContent = formatPrioritizationSummary();
+    panel.prioritizationCandidates.textContent =
+      "Candidates " + (uiState.prioritizationQueue.totalPosts || 0);
+    panel.prioritizationSelected.textContent =
+      "Selected " + (uiState.prioritizationQueue.selectedCount || 0);
+    panel.prioritizationTotal.textContent =
+      "Top " +
+      (uiState.prioritizationQueue.selectedCount || 0) +
+      " / " +
+      (uiState.prioritizationQueue.totalPosts || 0);
+    panel.prioritizationCopy.textContent = formatPrioritizationCopy();
+    panel.prioritizationError.textContent = uiState.prioritizationQueue.lastError
+      ? "Last error: " + uiState.prioritizationQueue.lastError
+      : "Last error: none";
     panel.activityLog.innerHTML = uiState.activityItems
       .map(function (item) {
         return "<li>" + escapeHtml(item) + "</li>";
@@ -2948,7 +3269,8 @@ import {
       uiState.runState !== RUN_STATES.stopping &&
       uiState.runState !== RUN_STATES.unavailable &&
       !isEnrichmentRunning() &&
-      !isAiValidationRunning()
+      !isAiValidationRunning() &&
+      !isPrioritizationRunning()
     );
   }
 
@@ -2960,7 +3282,8 @@ import {
       uiState.runState !== RUN_STATES.stopping &&
       uiState.runState !== RUN_STATES.unavailable &&
       !isEnrichmentRunning() &&
-      !isAiValidationRunning()
+      !isAiValidationRunning() &&
+      !isPrioritizationRunning()
     );
   }
 
@@ -2972,7 +3295,28 @@ import {
       uiState.runState !== RUN_STATES.stopping &&
       uiState.runState !== RUN_STATES.unavailable &&
       !isEnrichmentRunning() &&
-      !isAiValidationRunning()
+      !isAiValidationRunning() &&
+      !isPrioritizationRunning()
+    );
+  }
+
+  function canRunPrioritization() {
+    return (
+      uiState.count > 0 &&
+      !isFullRunActive() &&
+      uiState.runState !== RUN_STATES.running &&
+      uiState.runState !== RUN_STATES.stopping &&
+      uiState.runState !== RUN_STATES.unavailable &&
+      !isEnrichmentRunning() &&
+      !isAiValidationRunning() &&
+      !isPrioritizationRunning() &&
+      (uiState.aiQueue.phase === AI_QUEUE_PHASES.completed ||
+        uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.completed ||
+        uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.idle ||
+        uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.failed ||
+        uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.cancelled ||
+        uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.configError) &&
+      (uiState.aiCounts.pending || 0) === 0
     );
   }
 
@@ -2983,7 +3327,8 @@ import {
       uiState.runState !== RUN_STATES.stopping &&
       uiState.runState !== RUN_STATES.unavailable &&
       !isEnrichmentRunning() &&
-      !isAiValidationRunning()
+      !isAiValidationRunning() &&
+      !isPrioritizationRunning()
     );
   }
 
@@ -3010,6 +3355,13 @@ import {
     );
   }
 
+  function isPrioritizationRunning() {
+    return (
+      uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.running ||
+      uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.backingOff
+    );
+  }
+
   function getAiRunButtonLabel() {
     if (uiState.aiQueue.phase === AI_QUEUE_PHASES.running) {
       return "AI running...";
@@ -3020,6 +3372,18 @@ import {
     }
 
     return "Run AI validation";
+  }
+
+  function getPrioritizationRunButtonLabel() {
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.running) {
+      return "Prioritizing...";
+    }
+
+    if (uiState.prioritizationQueue.phase === PRIORITIZATION_QUEUE_PHASES.backingOff) {
+      return "Prioritization backing off...";
+    }
+
+    return "Run Prioritization";
   }
 
   function getFullRunButtonLabel() {
@@ -3187,6 +3551,56 @@ import {
 
       if (!response?.ok) {
         throw new Error(response?.error || COPY_TEXT.errors.failedToCancelAiValidation);
+      }
+    } catch (error) {
+      pushActivity(error.message);
+    } finally {
+      renderPanel();
+    }
+  }
+
+  async function runPrioritizationFromPanel() {
+    if (!panel || !isExtensionContextAvailable()) {
+      return;
+    }
+
+    panel.prioritizationRunButton.disabled = true;
+    pushActivity(COPY_TEXT.activity.prioritizationRequested);
+    renderPanel();
+
+    try {
+      const response = await safeSendMessage({
+        type: MESSAGE_TYPES.aiPrioritizationStartRequest,
+      });
+
+      if (!response?.ok) {
+        throw new Error(response?.error || COPY_TEXT.errors.failedToStartAiPrioritization);
+      }
+
+      pushActivity(COPY_TEXT.activity.prioritizationStarted);
+    } catch (error) {
+      pushActivity(error.message);
+    } finally {
+      renderPanel();
+    }
+  }
+
+  async function cancelPrioritizationFromPanel() {
+    if (!panel || !isExtensionContextAvailable()) {
+      return;
+    }
+
+    panel.prioritizationCancelButton.disabled = true;
+    pushActivity(COPY_TEXT.activity.prioritizationCancelled);
+    renderPanel();
+
+    try {
+      const response = await safeSendMessage({
+        type: MESSAGE_TYPES.aiPrioritizationCancelRequest,
+      });
+
+      if (!response?.ok) {
+        throw new Error(response?.error || COPY_TEXT.errors.failedToCancelAiPrioritization);
       }
     } catch (error) {
       pushActivity(error.message);
@@ -3378,3 +3792,4 @@ import {
     return Number.isFinite(value) ? value : fallback;
   }
 })();
+

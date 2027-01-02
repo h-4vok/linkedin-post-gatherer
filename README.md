@@ -9,6 +9,7 @@ Chrome/Brave extension project for harvesting raw LinkedIn feed posts, filtering
 - Stack: `JavaScript` + `Vite`
 - UI: floating control console plus popup backup, with quick target presets, live metrics, and activity log
 - AI validation: optional Gemini AI Studio review from the popup, launched manually as a chunked bulk job with fallback states
+- AI prioritization: separate Gemini pass after validation that ranks the most promising interested posts with a business-specific prompt/model
 - Debugging: popup previews for feed dumps, raw/enriched exports, and ignored-post samples
 - Product mode: local collection and local export only
 
@@ -31,12 +32,13 @@ Author enrichment cache for BL-002 is persisted in `chrome.storage.local` only w
 - Export a local file named `linkedin_crawl_result_[yyyymmdd-hhmmss].json`
 - Use `Download Result` in the LinkedIn panel to fetch the latest stable dataset snapshot: raw, enriched, raw+AI, or enriched+AI
 - Run author enrichment and AI validation as separate manual passes from the LinkedIn panel, each with explicit `Run` and `Cancel` controls
-- Use `Run Full` from the LinkedIn panel to execute `Start`, author enrichment, and AI validation in sequence without exporting automatically
+- Use `Run Full` from the LinkedIn panel to execute `Start`, author enrichment, AI validation, and AI prioritization in sequence without exporting automatically
 - Enrich author metadata with `author_role`, `author_followers`, and `author_weight`
 - Enriched exports may classify authors as `trivial` when enrichment does not find followers or a strong enough role signal to support a meaningful priority
 - Author enrichment skips cache writes when both role and followers are missing, logs that no cacheable signals were found, and retries that author in future enrichment runs
 - Optionally enrich each captured post with `interest_validation` using Gemini AI Studio
 - Run AI validation manually after capture in fixed sequential chunks, with retry/backoff on quota and rate pressure
+- Run AI prioritization manually after validation to rank only the posts already marked interested
 - Provider overload or other retryable failures that exhaust attempts are exported as `interest_validation.status: "unresolved"` instead of counted as a completed classification
 - The default AI validation prompt rejects posts whose dominant goal is sales, PR, upsell, demo booking, offers, lead generation, product or feature launches, or commercial CTAs
 - Custom Gemini prompts saved by the user are preserved; only the previous built-in default prompt migrates silently to the current default
@@ -49,9 +51,9 @@ Author enrichment cache for BL-002 is persisted in `chrome.storage.local` only w
 4. Press `Start` to begin crawler-driven scrolling and collection.
 5. Watch the hero metric, status badge, long-wait counter, and activity log as collection progresses.
 6. Press `Stop` at any time or let the crawler stop automatically at the target.
-7. Optionally use `Run Full` to run collection, enrichment, and AI validation as one sequence; `Stop` pauses the active stage and `Resume` continues it.
+7. Optionally use `Run Full` to run collection, enrichment, AI validation, and AI prioritization as one sequence; `Stop` pauses the active stage and `Resume` continues it.
 8. Optionally configure Gemini in the popup and run AI validation for the captured batch once the crawler stops.
-9. Run author enrichment and AI validation sequentially from the LinkedIn panel as needed, then use `Download Result` to export the latest composed `JSON` snapshot.
+9. Run author enrichment, AI validation, and AI prioritization sequentially from the LinkedIn panel as needed, then use `Download Result` to export the latest composed `JSON` snapshot.
 
 ## Standard Commands
 
@@ -73,3 +75,4 @@ Author enrichment cache for BL-002 is persisted in `chrome.storage.local` only w
 - `DECISIONS.md`: ADRs
 - `docs/debugging/linkedin-feed-dump.md`: manual DOM drift debugging runbook
 - `docs/diagrams/`: architecture and flow diagrams
+
