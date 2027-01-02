@@ -35,15 +35,20 @@ flowchart TD
     T --> T2{Chunk retryable?}
     T2 -->|Backoff| T
     T2 -->|Resolved or final| U[Persist interest_validation]
-    U --> V[Emit AI activity to panel]
-    V --> W[Update popup counter]
-    W --> X{Limit reached?}
-    X -->|No| C
-    X -->|Yes| Y{Debug preview or download}
-    Y -->|Download result| Z[Compose latest snapshot]
-    Z --> AA["Download linkedin_crawl_result_[yyyymmdd-hhmmss].json"]
-    Y -->|Ignored debug| AB[Build ignored-samples JSON preview]
-    AB --> AC[Copy or inspect in popup]
+    U --> V[User triggers AI prioritization]
+    V --> W[Clear old rankings and send strict Gemini prioritization request]
+    W --> W2{Retryable?}
+    W2 -->|Backoff| W
+    W2 -->|Resolved or final| X[Persist ranking on interested posts]
+    X --> Y[Emit AI activity to panel]
+    Y --> Z[Update popup counter]
+    Z --> AA{Limit reached?}
+    AA -->|No| C
+    AA -->|Yes| AB{Debug preview or download}
+    AB -->|Download result| AC[Compose latest snapshot]
+    AC --> AD["Download linkedin_crawl_result_[yyyymmdd-hhmmss].json"]
+    AB -->|Ignored debug| AE[Build ignored-samples JSON preview]
+    AE --> AF[Copy or inspect in popup]
 ```
 
 ## Notes
@@ -53,8 +58,11 @@ flowchart TD
 - Export is local-only in the current phase.
 - The LinkedIn panel downloads the latest stable result snapshot and disables download while the crawler, enrichment, or AI validation is running.
 - `Run Full` chains Start, enrichment, and AI validation through background orchestration, pauses on `Stop`, resumes from the current stage, and does not download automatically.
+- `Run Full` now finishes with a strict AI prioritization pass that ranks at most five interested posts and always preserves the top 1 when there are only 1 to 4 candidates.
 - Author enrichment is sequential, preserves partial progress on cancellation, skips cache writes for authors without useful role or follower signals, and the latest download composes that snapshot with the latest AI validation overlay.
 - Enriched author classification may end in `trivial` when enrichment cannot find followers or a strong enough role signal; `low` is reserved for authors with real but weak follower evidence.
 - Non-organic feed items are excluded before they enter normalized storage.
 - The normalized raw field set always includes `author_network_proximity`, using the visible author label when LinkedIn exposes one and `null` otherwise.
 - Gemini validation runs after capture, uses fixed-size sequential chunks, blocks later chunks during backoff, and may leave retryable provider failures as `unresolved` when attempts are exhausted.
+- AI prioritization runs only on posts previously marked `interested`, uses its own model/prompt config, and serializes the final ranking as a root-level optional `ranking` field on the selected posts.
+

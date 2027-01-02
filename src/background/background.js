@@ -7,6 +7,7 @@ import {
   FULL_RUN_STATES,
   MESSAGE_TYPES,
   NO_PROGRESS_LIMIT,
+  PRIORITIZATION_QUEUE_PHASES,
   RUN_STATES,
   STALLED_WAIT_LIMIT,
   STORAGE_KEYS,
@@ -28,22 +29,29 @@ import {
   buildValidationResult,
   getAiConfig,
   getAiConfigError,
+  getAiPrioritizationConfig,
+  getAiPrioritizationConfigError,
   getRetryDelayMs,
   saveAiConfig,
+  prioritizeInterestedPostsBulk,
+  saveAiPrioritizationConfig,
   shouldRetryGeminiError,
   validatePostsInterestBulk,
 } from "./gemini.js";
 import {
   applyCrawlerProgress,
+  applyRankingBatch,
   appendIgnoredSamples,
   cancelEnrichment,
   clearTabState,
+  clearRankings,
   completeEnrichment,
   ensureHydratedState,
   failEnrichment,
   finalizeStopCrawler,
   getAiValidationEligibleItems,
   getAiValidationItemsByFingerprint,
+  getAiPrioritizationEligibleItems,
   getEnrichedItems,
   getLatestResultItems,
   getSerializableState,
@@ -54,6 +62,7 @@ import {
   resetDebugState,
   requestStopCrawler,
   setAiQueueState,
+  setPrioritizationQueueState,
   setFullRunState,
   setTargetCount,
   syncEnrichedItems,
@@ -65,8 +74,10 @@ import {
 
 const activeEnrichments = new Map();
 const activeAiValidationRuns = new Map();
+const activeAiPrioritizationRuns = new Map();
 const activeFullRuns = new Map();
 const AI_RETRY_ALARM_PREFIX = "collector.ai.retry.";
+const PRIORITIZATION_RETRY_ALARM_PREFIX = "collector.ai-prioritization.retry.";
 const FULL_RUN_POLL_MS = 500;
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -82,21 +93,36 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (!alarm?.name?.startsWith(AI_RETRY_ALARM_PREFIX)) {
+  if (
+    !alarm?.name?.startsWith(AI_RETRY_ALARM_PREFIX) &&
+    !alarm?.name?.startsWith(PRIORITIZATION_RETRY_ALARM_PREFIX)
+  ) {
     return;
   }
 
-  const tabId = Number.parseInt(alarm.name.slice(AI_RETRY_ALARM_PREFIX.length), 10);
+  const prefix = alarm.name.startsWith(AI_RETRY_ALARM_PREFIX)
+    ? AI_RETRY_ALARM_PREFIX
+    : PRIORITIZATION_RETRY_ALARM_PREFIX;
+  const tabId = Number.parseInt(alarm.name.slice(prefix.length), 10);
 
   if (!Number.isInteger(tabId)) {
     return;
   }
 
-  logServiceWorkerEvent("ai-validation-alarm-fired", {
-    tabId,
-    alarm: alarm.name,
-  });
-  void ensureHydratedState(tabId).then(() => ensureAiValidationRun(tabId));
+  logServiceWorkerEvent(
+    prefix === AI_RETRY_ALARM_PREFIX
+      ? "ai-validation-alarm-fired"
+      : "ai-prioritization-alarm-fired",
+    {
+      tabId,
+      alarm: alarm.name,
+    }
+  );
+  void ensureHydratedState(tabId).then(() =>
+    prefix === AI_RETRY_ALARM_PREFIX
+      ? ensureAiValidationRun(tabId)
+      : ensureAiPrioritizationRun(tabId)
+  );
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -112,7 +138,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 async function handleMessage(message, sender) {
   const tabId = resolveTabId(message, sender);
-  const tablessMessageTypes = new Set([MESSAGE_TYPES.getAiConfig, MESSAGE_TYPES.setAiConfig]);
+  const tablessMessageTypes = new Set([
+    MESSAGE_TYPES.getAiConfig,
+    MESSAGE_TYPES.setAiConfig,
+    MESSAGE_TYPES.getAiPrioritizationConfig,
+    MESSAGE_TYPES.setAiPrioritizationConfig,
+  ]);
 
   if (
     tabId == null &&
@@ -254,6 +285,19 @@ async function handleMessage(message, sender) {
       return { ok: true, config };
     }
 
+    case MESSAGE_TYPES.getAiPrioritizationConfig: {
+      const config = await getAiPrioritizationConfig();
+      return { ok: true, config };
+    }
+
+    case MESSAGE_TYPES.setAiPrioritizationConfig: {
+      const config = await saveAiPrioritizationConfig(message.config);
+      logServiceWorkerEvent("ai-prioritization-config-updated", {
+        model: config.model,
+      });
+      return { ok: true, config };
+    }
+
     case MESSAGE_TYPES.aiValidationStartRequest: {
       if (tabId == null) {
         return { ok: false, error: "tabId is required" };
@@ -292,6 +336,46 @@ async function handleMessage(message, sender) {
         lastMessage: COPY_TEXT.ai.cancellationRequested,
       });
       await broadcastAiActivity(tabId, COPY_TEXT.ai.cancellationRequested);
+      await broadcastCountUpdated(tabId, state);
+      return { ok: true, state };
+    }
+
+    case MESSAGE_TYPES.aiPrioritizationStartRequest: {
+      if (tabId == null) {
+        return { ok: false, error: "tabId is required" };
+      }
+
+      return startAiPrioritizationForTab(tabId);
+    }
+
+    case MESSAGE_TYPES.aiPrioritizationCancelRequest: {
+      if (tabId == null) {
+        return { ok: false, error: "tabId is required" };
+      }
+
+      const activeRun = activeAiPrioritizationRuns.get(tabId);
+      await chrome.alarms.clear(`${PRIORITIZATION_RETRY_ALARM_PREFIX}${tabId}`);
+
+      if (!activeRun) {
+        const state = await setPrioritizationQueueState(tabId, {
+          phase: PRIORITIZATION_QUEUE_PHASES.cancelled,
+          retryAfterUntil: null,
+          lastError: null,
+          lastMessage: COPY_TEXT.prioritization.cancellationRequested,
+        });
+        await broadcastAiActivity(tabId, COPY_TEXT.prioritization.cancellationRequested);
+        await broadcastCountUpdated(tabId, state);
+        return { ok: true, state };
+      }
+
+      activeRun.cancelled = true;
+      const state = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.cancelled,
+        retryAfterUntil: null,
+        lastError: null,
+        lastMessage: COPY_TEXT.prioritization.cancellationRequested,
+      });
+      await broadcastAiActivity(tabId, COPY_TEXT.prioritization.cancellationRequested);
       await broadcastCountUpdated(tabId, state);
       return { ok: true, state };
     }
@@ -617,12 +701,19 @@ function isAiValidationRunning(state) {
   return [AI_QUEUE_PHASES.running, AI_QUEUE_PHASES.backingOff].includes(state?.aiQueue?.phase);
 }
 
+function isPrioritizationRunning(state) {
+  return [PRIORITIZATION_QUEUE_PHASES.running, PRIORITIZATION_QUEUE_PHASES.backingOff].includes(
+    state?.prioritizationQueue?.phase
+  );
+}
+
 function isProcessingLocked(state) {
   return (
     state?.runState === RUN_STATES.running ||
     state?.runState === RUN_STATES.stopping ||
     isEnrichmentRunning(state) ||
     isAiValidationRunning(state) ||
+    isPrioritizationRunning(state) ||
     isFullRunActive(state)
   );
 }
@@ -680,6 +771,13 @@ async function startEnrichmentForTab(tabId) {
     return { ok: false, error: "Wait for AI validation to finish before running enrichment." };
   }
 
+  if (isPrioritizationRunning(state)) {
+    return {
+      ok: false,
+      error: "Wait for AI prioritization to finish before running enrichment.",
+    };
+  }
+
   if (!state.count) {
     return { ok: false, error: "No posts available to enrich." };
   }
@@ -717,6 +815,13 @@ async function startAiValidationForTab(tabId) {
 
   if (isEnrichmentRunning(state)) {
     return { ok: false, error: "Wait for enrichment to finish before running AI validation." };
+  }
+
+  if (isPrioritizationRunning(state)) {
+    return {
+      ok: false,
+      error: "Wait for AI prioritization to finish before running AI validation.",
+    };
   }
 
   if (activeAiValidationRuns.has(tabId)) {
@@ -767,6 +872,92 @@ async function startAiValidationForTab(tabId) {
   await broadcastCountUpdated(tabId, startedState);
   void ensureAiValidationRun(tabId);
   return { ok: true, started: true, aiQueue: startedState.aiQueue };
+}
+
+async function startAiPrioritizationForTab(tabId, { allowFullRun = false } = {}) {
+  const state = getSerializableState(tabId);
+  const validationConfig = await getAiConfig();
+  const prioritizationConfig = await getAiPrioritizationConfig();
+  const configError = getAiPrioritizationConfigError(validationConfig, prioritizationConfig);
+
+  if (state.runState === RUN_STATES.running || state.runState === RUN_STATES.stopping) {
+    return { ok: false, error: "Stop the crawler before running AI prioritization." };
+  }
+
+  if (isEnrichmentRunning(state)) {
+    return { ok: false, error: "Wait for enrichment to finish before running AI prioritization." };
+  }
+
+  if (isAiValidationRunning(state)) {
+    return { ok: false, error: COPY_TEXT.prioritization.validationIncomplete };
+  }
+
+  if (isPrioritizationRunning(state)) {
+    return { ok: true, started: false, prioritizationQueue: state.prioritizationQueue };
+  }
+
+  if (!allowFullRun && isFullRunActive(state)) {
+    return { ok: false, error: "Wait for Run Full to finish before running AI prioritization." };
+  }
+
+  if (!state.count) {
+    return { ok: false, error: "No posts available for AI prioritization." };
+  }
+
+  if ((state.aiCounts?.pending || 0) > 0 || state.aiQueue?.phase !== AI_QUEUE_PHASES.completed) {
+    return { ok: false, error: COPY_TEXT.prioritization.validationIncomplete };
+  }
+
+  await chrome.alarms.clear(`${PRIORITIZATION_RETRY_ALARM_PREFIX}${tabId}`);
+  await clearRankings(tabId);
+
+  if (configError) {
+    const queueState = await setPrioritizationQueueState(tabId, {
+      phase: PRIORITIZATION_QUEUE_PHASES.configError,
+      retryAfterUntil: null,
+      lastError: configError,
+      lastMessage: COPY_TEXT.prioritization.configNeedsAttention,
+    });
+    await broadcastCountUpdated(tabId, queueState);
+    return { ok: false, error: configError, prioritizationQueue: queueState.prioritizationQueue };
+  }
+  const eligibleItems = getAiPrioritizationEligibleItems(tabId);
+
+  if (!eligibleItems.length) {
+    const completedState = await setPrioritizationQueueState(tabId, {
+      phase: PRIORITIZATION_QUEUE_PHASES.completed,
+      retryAfterUntil: null,
+      lastError: null,
+      lastRequestAt: new Date().toISOString(),
+      totalPosts: 0,
+      processedPosts: 0,
+      selectedCount: 0,
+      attempts: 0,
+      lastMessage: COPY_TEXT.prioritization.noCandidates,
+    });
+    await broadcastAiActivity(tabId, COPY_TEXT.prioritization.noCandidates);
+    await broadcastCountUpdated(tabId, completedState);
+    return { ok: true, started: true, prioritizationQueue: completedState.prioritizationQueue };
+  }
+
+  const startedState = await setPrioritizationQueueState(tabId, {
+    phase: PRIORITIZATION_QUEUE_PHASES.running,
+    retryAfterUntil: null,
+    lastError: null,
+    lastRequestAt: new Date().toISOString(),
+    totalPosts: eligibleItems.length,
+    processedPosts: 0,
+    selectedCount: 0,
+    attempts: 0,
+    lastMessage: COPY_TEXT.prioritization.startingBulkRun,
+  });
+  await broadcastAiActivity(
+    tabId,
+    COPY_TEXT.prioritization.prioritizationStarted(eligibleItems.length)
+  );
+  await broadcastCountUpdated(tabId, startedState);
+  void ensureAiPrioritizationRun(tabId);
+  return { ok: true, started: true, prioritizationQueue: startedState.prioritizationQueue };
 }
 
 async function startFullRun(tabId, { targetCount, resume = false } = {}) {
@@ -830,7 +1021,8 @@ function hasManualProcessRunning(state) {
     state?.runState === RUN_STATES.running ||
     state?.runState === RUN_STATES.stopping ||
     isEnrichmentRunning(state) ||
-    isAiValidationRunning(state)
+    isAiValidationRunning(state) ||
+    isPrioritizationRunning(state)
   );
 }
 
@@ -850,17 +1042,22 @@ async function runFullSequence(tabId, run, { startStage, targetCount } = {}) {
       }
     }
 
-    const shouldComplete = await runFullAiStage(tabId, run);
+    const shouldComplete = await runFullAiValidationStage(tabId, run);
     if (!shouldComplete) {
+      return;
+    }
+
+    const shouldPrioritize = await runFullPrioritizationStage(tabId, run);
+    if (!shouldPrioritize) {
       return;
     }
 
     const completedState = await setFullRunState(tabId, {
       status: FULL_RUN_STATES.completed,
-      stage: FULL_RUN_STAGES.ai,
-      lastMessage: COPY_TEXT.fullRun.completed,
+      stage: FULL_RUN_STAGES.prioritization,
+      lastMessage: COPY_TEXT.fullRun.completedAfterPrioritization,
     });
-    await broadcastAiActivity(tabId, COPY_TEXT.fullRun.completed);
+    await broadcastAiActivity(tabId, COPY_TEXT.fullRun.completedAfterPrioritization);
     await broadcastCountUpdated(tabId, completedState);
     logServiceWorkerEvent("full-run-completed", { tabId });
   } catch (error) {
@@ -971,7 +1168,7 @@ async function runFullEnrichmentStage(tabId, run) {
   return true;
 }
 
-async function runFullAiStage(tabId, run) {
+async function runFullAiValidationStage(tabId, run) {
   const stageState = await setFullRunState(tabId, {
     status: FULL_RUN_STATES.running,
     stage: FULL_RUN_STAGES.ai,
@@ -1007,6 +1204,64 @@ async function runFullAiStage(tabId, run) {
       aiState.aiQueue?.lastError ||
         aiState.aiQueue?.lastMessage ||
         COPY_TEXT.fullRun.stoppedBecauseAiValidationFailed
+    );
+    return false;
+  }
+
+  const completedState = await setFullRunState(tabId, {
+    status: FULL_RUN_STATES.running,
+    stage: FULL_RUN_STAGES.prioritization,
+    lastMessage: COPY_TEXT.prioritization.completionForRunFull,
+  });
+  await broadcastCountUpdated(tabId, completedState);
+  return true;
+}
+
+async function runFullPrioritizationStage(tabId, run) {
+  const stageState = await setFullRunState(tabId, {
+    status: FULL_RUN_STATES.running,
+    stage: FULL_RUN_STAGES.prioritization,
+    lastMessage: COPY_TEXT.fullRun.runningPrioritization,
+  });
+  await broadcastCountUpdated(tabId, stageState);
+
+  const prioritizationResponse = await startAiPrioritizationForTab(tabId, {
+    allowFullRun: true,
+  });
+  if (!prioritizationResponse?.ok) {
+    await failFullRun(
+      tabId,
+      prioritizationResponse?.error || COPY_TEXT.fullRun.failedToStartAiPrioritization
+    );
+    return false;
+  }
+
+  const prioritizationState = await waitForFullRunCondition(tabId, run, (state) => {
+    if (state.fullRun?.status === FULL_RUN_STATES.stopped) {
+      return { done: true, state, stopped: true };
+    }
+
+    if (!isPrioritizationRunning(state)) {
+      return { done: true, state };
+    }
+
+    return { done: false };
+  });
+
+  if (
+    !prioritizationState ||
+    run.cancelled ||
+    prioritizationState.fullRun?.status === FULL_RUN_STATES.stopped
+  ) {
+    return false;
+  }
+
+  if (prioritizationState.prioritizationQueue?.phase !== PRIORITIZATION_QUEUE_PHASES.completed) {
+    await failFullRun(
+      tabId,
+      prioritizationState.prioritizationQueue?.lastError ||
+        prioritizationState.prioritizationQueue?.lastMessage ||
+        COPY_TEXT.fullRun.stoppedBecauseAiPrioritizationFailed
     );
     return false;
   }
@@ -1066,6 +1321,20 @@ async function stopFullRun(tabId) {
     });
   }
 
+  if (isPrioritizationRunning(state)) {
+    const activePrioritizationRun = activeAiPrioritizationRuns.get(tabId);
+    if (activePrioritizationRun) {
+      activePrioritizationRun.cancelled = true;
+    }
+    await chrome.alarms.clear(`${PRIORITIZATION_RETRY_ALARM_PREFIX}${tabId}`);
+    state = await setPrioritizationQueueState(tabId, {
+      phase: PRIORITIZATION_QUEUE_PHASES.cancelled,
+      retryAfterUntil: null,
+      lastError: null,
+      lastMessage: COPY_TEXT.fullRun.stopRequestedDuringPrioritization,
+    });
+  }
+
   const stoppedState = await setFullRunState(tabId, {
     status: FULL_RUN_STATES.stopped,
     stage,
@@ -1104,6 +1373,10 @@ function getFullRunStageForState(state) {
     return FULL_RUN_STAGES.ai;
   }
 
+  if (isPrioritizationRunning(state)) {
+    return FULL_RUN_STAGES.prioritization;
+  }
+
   return state?.fullRun?.stage || FULL_RUN_STAGES.crawl;
 }
 
@@ -1115,6 +1388,8 @@ function formatFullRunStage(stage) {
       return "Enrichment";
     case FULL_RUN_STAGES.ai:
       return "AI";
+    case FULL_RUN_STAGES.prioritization:
+      return "Prioritization";
     default:
       return "Run Full";
   }
@@ -1176,6 +1451,22 @@ function ensureAiValidationRun(tabId) {
     activeAiValidationRuns.delete(tabId);
   });
   activeAiValidationRuns.set(tabId, run);
+  return run.promise;
+}
+
+function ensureAiPrioritizationRun(tabId) {
+  if (activeAiPrioritizationRuns.has(tabId)) {
+    return activeAiPrioritizationRuns.get(tabId).promise;
+  }
+
+  const run = {
+    cancelled: false,
+    promise: null,
+  };
+  run.promise = runAiPrioritization(tabId, run).finally(() => {
+    activeAiPrioritizationRuns.delete(tabId);
+  });
+  activeAiPrioritizationRuns.set(tabId, run);
   return run.promise;
 }
 
@@ -1426,6 +1717,209 @@ async function runAiValidation(tabId, run) {
   }
 }
 
+async function runAiPrioritization(tabId, run) {
+  while (true) {
+    if (run.cancelled) {
+      const cancelledState = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.cancelled,
+        retryAfterUntil: null,
+        lastError: null,
+        lastMessage: COPY_TEXT.prioritization.cancellationRequested,
+      });
+      await broadcastAiActivity(tabId, COPY_TEXT.prioritization.cancellationRequested);
+      await broadcastCountUpdated(tabId, cancelledState);
+      return;
+    }
+
+    const queuedState = getSerializableState(tabId);
+    const queue = queuedState.prioritizationQueue || {};
+
+    if (queue.phase === PRIORITIZATION_QUEUE_PHASES.cancelled) {
+      return;
+    }
+
+    if (
+      (queuedState.aiCounts?.pending || 0) > 0 ||
+      queuedState.aiQueue?.phase !== AI_QUEUE_PHASES.completed
+    ) {
+      const failedState = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.failed,
+        retryAfterUntil: null,
+        lastError: COPY_TEXT.prioritization.validationIncomplete,
+        lastMessage: COPY_TEXT.prioritization.failed,
+      });
+      await broadcastAiActivity(tabId, COPY_TEXT.prioritization.failed);
+      await broadcastCountUpdated(tabId, failedState);
+      return;
+    }
+
+    const config = await getAiConfig();
+    const prioritizationConfig = await getAiPrioritizationConfig();
+    const configError = getAiPrioritizationConfigError(config, prioritizationConfig);
+
+    if (configError) {
+      const queueState = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.configError,
+        retryAfterUntil: null,
+        lastError: configError,
+        lastMessage: COPY_TEXT.prioritization.configNeedsAttention,
+      });
+      await broadcastCountUpdated(tabId, queueState);
+      return;
+    }
+
+    await pauseForPrioritizationRateLimit(tabId);
+
+    if (run.cancelled) {
+      continue;
+    }
+
+    const eligibleItems = getAiPrioritizationEligibleItems(tabId);
+
+    if (!eligibleItems.length) {
+      const completedState = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.completed,
+        retryAfterUntil: null,
+        lastError: null,
+        lastRequestAt: new Date().toISOString(),
+        totalPosts: 0,
+        processedPosts: 0,
+        selectedCount: 0,
+        attempts: 0,
+        lastMessage: COPY_TEXT.prioritization.noCandidates,
+      });
+      await broadcastAiActivity(tabId, COPY_TEXT.prioritization.noCandidates);
+      await broadcastCountUpdated(tabId, completedState);
+      return;
+    }
+
+    const attempts = Math.max(Number(queue.attempts || 0), 0) + 1;
+    const processingState = await setPrioritizationQueueState(tabId, {
+      phase: PRIORITIZATION_QUEUE_PHASES.running,
+      retryAfterUntil: null,
+      lastError: null,
+      lastRequestAt: queue.lastRequestAt || new Date().toISOString(),
+      totalPosts: eligibleItems.length,
+      processedPosts: eligibleItems.length,
+      selectedCount: 0,
+      attempts,
+      lastMessage: COPY_TEXT.prioritization.running,
+    });
+    await broadcastAiActivity(tabId, COPY_TEXT.prioritization.running);
+    await broadcastCountUpdated(tabId, processingState);
+
+    logServiceWorkerEvent("ai-prioritization-request-started", {
+      tabId,
+      attempts,
+      candidateCount: eligibleItems.length,
+    });
+
+    try {
+      const result = await prioritizeInterestedPostsBulk(eligibleItems, {
+        apiKey: config.apiKey,
+        model: prioritizationConfig.model,
+        systemInstruction: prioritizationConfig.systemInstruction,
+      });
+
+      if (run.cancelled) {
+        return;
+      }
+
+      await applyRankingBatch(tabId, result.rankings);
+      const completedState = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.completed,
+        retryAfterUntil: null,
+        lastError: null,
+        lastRequestAt: new Date().toISOString(),
+        totalPosts: eligibleItems.length,
+        processedPosts: eligibleItems.length,
+        selectedCount: result.rankings.length,
+        attempts,
+        lastMessage:
+          result.rankings.length > 0
+            ? COPY_TEXT.prioritization.prioritizationCompleted(
+                result.rankings.length,
+                eligibleItems.length
+              )
+            : COPY_TEXT.prioritization.noCandidates,
+      });
+
+      await broadcastAiActivity(
+        tabId,
+        result.rankings.length > 0
+          ? COPY_TEXT.prioritization.prioritizationCompleted(
+              result.rankings.length,
+              eligibleItems.length
+            )
+          : COPY_TEXT.prioritization.noCandidates
+      );
+      await broadcastCountUpdated(tabId, completedState);
+      logServiceWorkerEvent("ai-prioritization-completed", {
+        tabId,
+        attempts,
+        candidateCount: eligibleItems.length,
+        selectedCount: result.rankings.length,
+      });
+      return;
+    } catch (error) {
+      const normalizedError = normalizeAiError(error);
+      const shouldRetry = shouldRetryGeminiError(normalizedError, attempts);
+
+      if (!shouldRetry) {
+        const failedState = await setPrioritizationQueueState(tabId, {
+          phase: PRIORITIZATION_QUEUE_PHASES.failed,
+          retryAfterUntil: null,
+          lastError: normalizedError.message,
+          lastRequestAt: new Date().toISOString(),
+          totalPosts: eligibleItems.length,
+          processedPosts: eligibleItems.length,
+          selectedCount: 0,
+          attempts,
+          lastMessage: COPY_TEXT.prioritization.failed,
+        });
+        logServiceWorkerEvent("ai-prioritization-failed", {
+          tabId,
+          attempts,
+          message: normalizedError.message,
+          kind: normalizedError.kind,
+        });
+        await broadcastAiActivity(tabId, COPY_TEXT.prioritization.failed);
+        await broadcastCountUpdated(tabId, failedState);
+        return;
+      }
+
+      const retryDelayMs = getRetryDelayMs(normalizedError, attempts);
+      const retryUntil = new Date(Date.now() + retryDelayMs).toISOString();
+      const queueState = await setPrioritizationQueueState(tabId, {
+        phase: PRIORITIZATION_QUEUE_PHASES.backingOff,
+        retryAfterUntil: retryUntil,
+        lastError: normalizedError.message,
+        lastRequestAt: new Date().toISOString(),
+        totalPosts: eligibleItems.length,
+        processedPosts: eligibleItems.length,
+        selectedCount: 0,
+        attempts,
+        lastMessage: COPY_TEXT.prioritization.backingOff(Math.ceil(retryDelayMs / 1000)),
+      });
+      logServiceWorkerEvent("ai-prioritization-backoff", {
+        tabId,
+        attempts,
+        retryDelayMs,
+        retryUntil,
+        message: normalizedError.message,
+        kind: normalizedError.kind,
+      });
+      await broadcastAiActivity(
+        tabId,
+        COPY_TEXT.prioritization.backingOff(Math.ceil(retryDelayMs / 1000))
+      );
+      await broadcastCountUpdated(tabId, queueState);
+      await schedulePrioritizationRetryAlarm(tabId, retryDelayMs);
+      return;
+    }
+  }
+}
+
 async function pauseForRateLimit(tabId) {
   const state = getSerializableState(tabId);
   const retryAfterUntil = state.aiQueue?.retryAfterUntil;
@@ -1446,6 +1940,30 @@ async function pauseForRateLimit(tabId) {
   }
 
   await setAiQueueState(tabId, {
+    retryAfterUntil: null,
+  });
+}
+
+async function pauseForPrioritizationRateLimit(tabId) {
+  const state = getSerializableState(tabId);
+  const retryAfterUntil = state.prioritizationQueue?.retryAfterUntil;
+
+  if (!retryAfterUntil) {
+    return;
+  }
+
+  const waitMs = new Date(retryAfterUntil).getTime() - Date.now();
+
+  if (waitMs > 0) {
+    logServiceWorkerEvent("ai-prioritization-waiting", {
+      tabId,
+      waitMs,
+      retryAfterUntil,
+    });
+    await delay(waitMs);
+  }
+
+  await setPrioritizationQueueState(tabId, {
     retryAfterUntil: null,
   });
 }
@@ -1772,6 +2290,22 @@ async function scheduleValidationRetryAlarm(tabId, delayMs) {
   });
 }
 
+async function schedulePrioritizationRetryAlarm(tabId, delayMs) {
+  const alarmName = `${PRIORITIZATION_RETRY_ALARM_PREFIX}${tabId}`;
+  const delayMinutes = Math.max(1 / 60, delayMs / 60000);
+
+  await chrome.alarms.create(alarmName, {
+    delayInMinutes: delayMinutes,
+  });
+
+  logServiceWorkerEvent("ai-prioritization-alarm-scheduled", {
+    tabId,
+    alarmName,
+    delayMs,
+    delayMinutes,
+  });
+}
+
 function delay(ms) {
   if (!ms || ms <= 0) {
     return Promise.resolve();
@@ -1781,3 +2315,4 @@ function delay(ms) {
     setTimeout(resolve, ms);
   });
 }
+

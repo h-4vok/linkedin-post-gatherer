@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyRankingBatch,
   appendIgnoredSamples,
   getAiValidationEligibleItems,
+  getAiPrioritizationEligibleItems,
   getLatestResultItems,
   mergeNewItems,
   getSerializableState,
   hydrateStateFromStorage,
+  clearRankings,
   resetAiValidationStatuses,
   resetDebugState,
   setAiQueueState,
+  setPrioritizationQueueState,
   setFullRunState,
   startEnrichment,
   syncEnrichedItems,
@@ -274,6 +278,88 @@ describe("tab state debug samples", () => {
     });
   });
 
+  it("filters prioritization candidates and applies rankings atomically", async () => {
+    mockChromeStorage();
+
+    globalThis.chrome.storage.session.get.mockResolvedValue({
+      "collector.tab.59": {
+        items: [
+          {
+            fingerprint: "fp-interest-1",
+            author: "Ada",
+            extracted_at: "2026-03-30T10:00:00.000Z",
+            interest_validation: {
+              status: "interested",
+              attempts: 1,
+              validated_at: "2026-03-30T10:05:00.000Z",
+              error: null,
+              source: "gemini",
+            },
+          },
+          {
+            fingerprint: "fp-interest-2",
+            author: "Grace",
+            extracted_at: "2026-03-30T10:01:00.000Z",
+            interest_validation: {
+              status: "interested",
+              attempts: 1,
+              validated_at: "2026-03-30T10:05:00.000Z",
+              error: null,
+              source: "gemini",
+            },
+          },
+          {
+            fingerprint: "fp-no",
+            author: "Barbara",
+            extracted_at: "2026-03-30T10:02:00.000Z",
+            interest_validation: {
+              status: "not_interested",
+              attempts: 1,
+              validated_at: "2026-03-30T10:05:00.000Z",
+              error: null,
+              source: "gemini",
+            },
+          },
+        ],
+      },
+    });
+
+    await hydrateStateFromStorage(59);
+    expect(getAiPrioritizationEligibleItems(59).map((item) => item.fingerprint)).toEqual([
+      "fp-interest-1",
+      "fp-interest-2",
+    ]);
+
+    await setPrioritizationQueueState(59, {
+      phase: "running",
+      totalPosts: 2,
+      processedPosts: 2,
+      selectedCount: 0,
+      attempts: 1,
+    });
+
+    await applyRankingBatch(59, [
+      { fingerprint: "fp-interest-1", ranking: 1 },
+      { fingerprint: "fp-interest-2", ranking: 2 },
+    ]);
+
+    const latest = getLatestResultItems(59);
+    expect(latest.items[0]).toMatchObject({
+      fingerprint: "fp-interest-1",
+      ranking: 1,
+    });
+    expect(latest.items[1]).toMatchObject({
+      fingerprint: "fp-interest-2",
+      ranking: 2,
+    });
+    expect(latest.items[2]).not.toHaveProperty("ranking");
+
+    await clearRankings(59);
+    const cleared = getLatestResultItems(59);
+    expect(cleared.items[0]).not.toHaveProperty("ranking");
+    expect(cleared.items[1]).not.toHaveProperty("ranking");
+  });
+
   it("preserves author_network_proximity through merge and snapshots", async () => {
     mockChromeStorage();
 
@@ -414,6 +500,52 @@ describe("tab state debug samples", () => {
     });
   });
 
+  it("hydrates prioritization queue state alongside the rest of the snapshot", async () => {
+    mockChromeStorage();
+
+    globalThis.chrome.storage.session.get.mockResolvedValue({
+      "collector.tab.60": {
+        items: [
+          {
+            fingerprint: "fp-1",
+            author: "Ada",
+            extracted_at: "2026-03-30T10:00:00.000Z",
+            interest_validation: {
+              status: "interested",
+              attempts: 1,
+              validated_at: "2026-03-30T10:05:00.000Z",
+              error: null,
+              source: "gemini",
+            },
+            ranking: 1,
+          },
+        ],
+        prioritizationQueue: {
+          phase: "completed",
+          totalPosts: 1,
+          processedPosts: 1,
+          selectedCount: 1,
+          attempts: 1,
+          lastMessage: "AI prioritization completed. selected: 1 / 1.",
+        },
+      },
+    });
+
+    await hydrateStateFromStorage(60);
+    const state = getSerializableState(60);
+
+    expect(state.prioritizationQueue).toMatchObject({
+      phase: "completed",
+      totalPosts: 1,
+      processedPosts: 1,
+      selectedCount: 1,
+      attempts: 1,
+    });
+    expect(state.items[0]).toMatchObject({
+      ranking: 1,
+    });
+  });
+
   it("persists full-run orchestration status with tab state", async () => {
     mockChromeStorage();
 
@@ -447,3 +579,4 @@ describe("tab state debug samples", () => {
     });
   });
 });
+

@@ -99,6 +99,12 @@ export function createPanelMarkup() {
           <button class="harvester-button harvester-enrichment-cancel" type="button">Cancel Enrichment</button>
           <button class="harvester-button harvester-ai-run" type="button">Run AI validation</button>
           <button class="harvester-button harvester-ai-cancel" type="button">Cancel AI validation</button>
+          <button class="harvester-button harvester-prioritization-run" type="button">
+            Run Prioritization
+          </button>
+          <button class="harvester-button harvester-prioritization-cancel" type="button">
+            Cancel Prioritization
+          </button>
         </div>
         <div class="harvester-enrichment">
           <p class="harvester-activity-label">Enrichment</p>
@@ -119,6 +125,16 @@ export function createPanelMarkup() {
           </div>
           <p class="harvester-ai-copy">No AI validation running.</p>
         </div>
+        <div class="harvester-prioritization">
+          <p class="harvester-activity-label">AI prioritization</p>
+          <div class="harvester-prioritization-grid">
+            <strong class="harvester-prioritization-status">Idle</strong>
+            <strong class="harvester-prioritization-candidates">Candidates 0</strong>
+            <strong class="harvester-prioritization-selected">Selected 0</strong>
+            <strong class="harvester-prioritization-total">Top 0 / 0</strong>
+          </div>
+          <p class="harvester-prioritization-copy">No AI prioritization running.</p>
+        </div>
         <div class="harvester-activity">
           <p class="harvester-activity-label">Activity</p>
           <ul class="harvester-activity-log">
@@ -134,3 +150,4 @@ export function createPanelMarkup() {
     </section>
   `;
 }
+

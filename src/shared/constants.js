@@ -1,4 +1,5 @@
 import { DEFAULT_GEMINI_SYSTEM_INSTRUCTION } from "./default-system-instruction.js";
+import { DEFAULT_PRIORITIZATION_SYSTEM_INSTRUCTION } from "./default-prioritization-system-instruction.js";
 import { STATUS_TEXT } from "./messages.js";
 
 export const FEED_SELECTOR = 'div[componentkey="container-update-list_mainFeed-lazy-container"]';
@@ -16,6 +17,7 @@ export const SCROLL_STEP_MAX = 600;
 export const SCROLL_DELAY_MIN_MS = 1500;
 export const SCROLL_DELAY_MAX_MS = 3500;
 export const AI_VALIDATION_SOURCE = "gemini";
+export const AI_PRIORITIZATION_SOURCE = "gemini";
 export const AI_STATUS = {
   pending: "pending",
   interested: "interested",
@@ -24,6 +26,15 @@ export const AI_STATUS = {
   unresolved: "unresolved",
 };
 export const AI_QUEUE_PHASES = {
+  idle: "idle",
+  running: "running",
+  backingOff: "backing-off",
+  completed: "completed",
+  failed: "failed",
+  cancelled: "cancelled",
+  configError: "config-error",
+};
+export const PRIORITIZATION_QUEUE_PHASES = {
   idle: "idle",
   running: "running",
   backingOff: "backing-off",
@@ -43,6 +54,10 @@ export const AI_DEFAULT_CONFIG = {
   apiKey: "",
   model: "gemini-3.1-flash-lite",
   systemInstruction: DEFAULT_GEMINI_SYSTEM_INSTRUCTION,
+};
+export const AI_PRIORITIZATION_DEFAULT_CONFIG = {
+  model: AI_DEFAULT_CONFIG.model,
+  systemInstruction: DEFAULT_PRIORITIZATION_SYSTEM_INSTRUCTION,
 };
 
 export { STATUS_TEXT };
@@ -69,6 +84,7 @@ export const FULL_RUN_STAGES = {
   crawl: "crawl",
   enrichment: "enrichment",
   ai: "ai",
+  prioritization: "prioritization",
 };
 
 export const STORAGE_KEYS = {
@@ -80,6 +96,7 @@ export const STORAGE_KEYS = {
   panelMinimized: "collector.panel.minimized",
   authorCache: "collector.author-cache.v1",
   aiConfig: "collector.ai.config",
+  aiPrioritizationConfig: "collector.ai-prioritization.config",
 };
 
 export const MESSAGE_TYPES = {
@@ -106,10 +123,14 @@ export const MESSAGE_TYPES = {
   enrichmentCancelRequest: "collector/enrichment-cancel-request",
   aiValidationStartRequest: "collector/ai-validation-start-request",
   aiValidationCancelRequest: "collector/ai-validation-cancel-request",
+  aiPrioritizationStartRequest: "collector/ai-prioritization-start-request",
+  aiPrioritizationCancelRequest: "collector/ai-prioritization-cancel-request",
   profileExtractRequest: "collector/profile-extract-request",
   exportResult: "collector/export-result",
   getAiConfig: "collector/get-ai-config",
   setAiConfig: "collector/set-ai-config",
+  getAiPrioritizationConfig: "collector/get-ai-prioritization-config",
+  setAiPrioritizationConfig: "collector/set-ai-prioritization-config",
   aiStatusUpdated: "collector/ai-status-updated",
   aiActivity: "collector/ai-activity",
 };
@@ -121,3 +142,4 @@ export const ENRICHMENT_STATES = {
   failed: "failed",
   cancelled: "cancelled",
 };
+

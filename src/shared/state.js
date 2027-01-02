@@ -5,6 +5,7 @@ import {
   ENRICHMENT_STATES,
   FULL_RUN_STAGES,
   FULL_RUN_STATES,
+  PRIORITIZATION_QUEUE_PHASES,
   RUN_STATES,
   TARGET_COUNT_DEFAULT,
 } from "./constants.js";
@@ -49,6 +50,20 @@ function createEmptyAiQueueState() {
   };
 }
 
+function createEmptyPrioritizationQueueState() {
+  return {
+    phase: PRIORITIZATION_QUEUE_PHASES.idle,
+    retryAfterUntil: null,
+    lastRequestAt: null,
+    lastError: null,
+    totalPosts: 0,
+    processedPosts: 0,
+    selectedCount: 0,
+    attempts: 0,
+    lastMessage: null,
+  };
+}
+
 function createEmptyFullRunState() {
   return {
     status: FULL_RUN_STATES.idle,
@@ -72,6 +87,7 @@ function createEmptyState() {
     lastReason: null,
     enrichment: createEmptyEnrichmentState(),
     aiQueue: createEmptyAiQueueState(),
+    prioritizationQueue: createEmptyPrioritizationQueueState(),
     fullRun: createEmptyFullRunState(),
   };
 }
@@ -119,6 +135,16 @@ function getInterestValidationForItem(tabState, item) {
   return item?.interest_validation || createPendingInterestValidation();
 }
 
+function getRankingForItem(tabState, item) {
+  const fingerprint = item?.fingerprint || buildFallbackFingerprint(item);
+
+  if (fingerprint && tabState.itemsByFingerprint.has(fingerprint)) {
+    return getValidRanking(tabState.itemsByFingerprint.get(fingerprint).ranking);
+  }
+
+  return getValidRanking(item?.ranking);
+}
+
 export function getSerializableState(tabId) {
   const tabState = getOrCreateTabState(tabId);
   const itemsWithFingerprint = getItemsWithFingerprint(tabState);
@@ -144,6 +170,7 @@ export function getSerializableState(tabId) {
       processedPosts: aiCounts.interested + aiCounts.not_interested,
       pendingCount: aiCounts.pending,
     },
+    prioritizationQueue: { ...tabState.prioritizationQueue },
     fullRun: { ...tabState.fullRun },
   };
 }
@@ -161,10 +188,15 @@ export function getLatestResultItems(tabId) {
 
   return {
     mode: hasEnrichedSnapshot ? "enriched" : "raw",
-    items: sourceItems.map((item) => ({
-      ...item,
-      interest_validation: getInterestValidationForItem(tabState, item),
-    })),
+    items: sourceItems.map((item) => {
+      const ranking = getRankingForItem(tabState, item);
+
+      return {
+        ...item,
+        interest_validation: getInterestValidationForItem(tabState, item),
+        ...(ranking != null ? { ranking } : {}),
+      };
+    }),
   };
 }
 
@@ -325,6 +357,12 @@ export function getAiValidationEligibleItems(tabId) {
   );
 }
 
+export function getAiPrioritizationEligibleItems(tabId) {
+  return Array.from(getOrCreateTabState(tabId).itemsByFingerprint.values()).filter(
+    (item) => item?.interest_validation?.status === AI_STATUS.interested
+  );
+}
+
 export function getAiValidationItemsByFingerprint(tabId, fingerprints = []) {
   const itemsByFingerprint = getOrCreateTabState(tabId).itemsByFingerprint;
 
@@ -337,12 +375,55 @@ export function getAiValidationItemsByFingerprint(tabId, fingerprints = []) {
 
 export function resetAiValidationStatuses(tabId) {
   const tabState = getOrCreateTabState(tabId);
+  clearRankingsInTabState(tabState);
 
   for (const [fingerprint, item] of tabState.itemsByFingerprint.entries()) {
     tabState.itemsByFingerprint.set(fingerprint, {
       ...item,
       interest_validation: createPendingInterestValidation(),
     });
+  }
+
+  return persistState(tabId);
+}
+
+export function clearRankings(tabId) {
+  const tabState = getOrCreateTabState(tabId);
+  clearRankingsInTabState(tabState);
+  return persistState(tabId);
+}
+
+export function applyRankingBatch(tabId, rankings = []) {
+  const tabState = getOrCreateTabState(tabId);
+  clearRankingsInTabState(tabState);
+
+  for (const entry of rankings) {
+    const fingerprint = entry?.fingerprint;
+    const ranking = getValidRanking(entry?.ranking);
+
+    if (!fingerprint || ranking == null) {
+      continue;
+    }
+
+    const currentItem = tabState.itemsByFingerprint.get(fingerprint);
+
+    if (currentItem) {
+      tabState.itemsByFingerprint.set(fingerprint, {
+        ...currentItem,
+        ranking,
+      });
+    }
+
+    const enrichedIndex = tabState.enrichedItems.findIndex(
+      (item) => (item?.fingerprint || buildFallbackFingerprint(item)) === fingerprint
+    );
+
+    if (enrichedIndex >= 0) {
+      tabState.enrichedItems[enrichedIndex] = {
+        ...tabState.enrichedItems[enrichedIndex],
+        ranking,
+      };
+    }
   }
 
   return persistState(tabId);
@@ -396,6 +477,15 @@ export function setAiQueueState(tabId, queuePatch) {
   const tabState = getOrCreateTabState(tabId);
   tabState.aiQueue = {
     ...tabState.aiQueue,
+    ...queuePatch,
+  };
+  return persistState(tabId);
+}
+
+export function setPrioritizationQueueState(tabId, queuePatch) {
+  const tabState = getOrCreateTabState(tabId);
+  tabState.prioritizationQueue = {
+    ...tabState.prioritizationQueue,
     ...queuePatch,
   };
   return persistState(tabId);
@@ -553,6 +643,10 @@ export async function hydrateStateFromStorage(tabId) {
     ...createEmptyAiQueueState(),
     ...(storedState?.aiQueue || {}),
   };
+  tabState.prioritizationQueue = {
+    ...createEmptyPrioritizationQueueState(),
+    ...(storedState?.prioritizationQueue || {}),
+  };
   tabState.fullRun = {
     ...createEmptyFullRunState(),
     ...(storedState?.fullRun || {}),
@@ -590,6 +684,32 @@ function createPendingInterestValidation() {
   };
 }
 
+function clearRankingsInTabState(tabState) {
+  for (const [fingerprint, item] of tabState.itemsByFingerprint.entries()) {
+    if (item && Object.prototype.hasOwnProperty.call(item, "ranking")) {
+      const { ranking, ...nextItem } = item;
+      tabState.itemsByFingerprint.set(fingerprint, nextItem);
+    }
+  }
+
+  tabState.enrichedItems = tabState.enrichedItems.map((item) => {
+    if (!item || !Object.prototype.hasOwnProperty.call(item, "ranking")) {
+      return item;
+    }
+
+    const { ranking, ...nextItem } = item;
+    return nextItem;
+  });
+}
+
+function getValidRanking(ranking) {
+  if (!Number.isInteger(ranking) || ranking < 1) {
+    return null;
+  }
+
+  return ranking;
+}
+
 function getAiCounts(items) {
   return items.reduce(
     (counts, item) => {
@@ -622,3 +742,4 @@ function getAiCounts(items) {
     }
   );
 }
+

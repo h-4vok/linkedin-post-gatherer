@@ -65,6 +65,23 @@ describe("export helpers", () => {
     });
   });
 
+  it("exports ranking only when it is a valid positive integer", () => {
+    expect(
+      toRawExportItem({
+        author: "Ada Lovelace",
+        ranking: 1,
+      })
+    ).toMatchObject({
+      ranking: 1,
+    });
+    expect(
+      toEnrichedExportItem({
+        author: "Ada Lovelace",
+        ranking: 0,
+      })
+    ).not.toHaveProperty("ranking");
+  });
+
   it("defaults enriched author_weight to trivial when signals are missing", () => {
     const json = serializeExportItems([
       toEnrichedExportItem({
@@ -83,3 +100,4 @@ describe("export helpers", () => {
     );
   });
 });
+

@@ -18,6 +18,10 @@ export const COPY_TEXT = {
     aiConfigSaved: "AI config saved.",
     resettingPrompt: "Resetting prompt...",
     promptReset: "Prompt reset to the current default.",
+    savingPrioritizationConfig: "Saving prioritization config...",
+    prioritizationConfigSaved: "Prioritization config saved.",
+    resettingPrioritizationPrompt: "Resetting prioritization prompt...",
+    prioritizationPromptReset: "Prioritization prompt reset to the current default.",
     openLinkedInTabReset: "Open a LinkedIn feed tab before resetting debug data.",
     resettingCurrentTab: "Resetting current tab data...",
     currentTabCleared: "Current tab data cleared. The LinkedIn panel can scan the same feed again.",
@@ -41,8 +45,7 @@ export const COPY_TEXT = {
     copyFailed: "Copy failed. Use manual selection from the activity list.",
     capturedPosts: (count) => `Captured ${count} new posts.`,
     detectedReposts: (count) => `Detected ${count} reposts so far.`,
-    feedStats: (count, repostCount) =>
-      `Collected ${count} posts total, ${repostCount} reposts.`,
+    feedStats: (count, repostCount) => `Collected ${count} posts total, ${repostCount} reposts.`,
     aiChunkRunning: (current, total) => `AI validation chunk ${current}/${total} running.`,
     aiChunkBackingOff: (current, total) =>
       `AI validation backing off before retrying chunk ${current}/${total}.`,
@@ -62,6 +65,12 @@ export const COPY_TEXT = {
     aiValidationRequested: "AI validation requested.",
     aiValidationStarted: "AI validation started.",
     aiValidationCancelled: "AI validation cancellation requested.",
+    prioritizationRequested: "AI prioritization requested.",
+    prioritizationStarted: "AI prioritization started.",
+    prioritizationCancelled: "AI prioritization cancellation requested.",
+    prioritizationCompleted: (selectedCount, totalPosts) =>
+      `AI prioritization completed. selected: ${selectedCount} / ${totalPosts}.`,
+    prioritizationNoCandidates: "No interested posts to prioritize.",
     targetUpdated: (targetCount) => `Target updated to ${targetCount}.`,
     startRequested: "Start requested.",
     crawlerStarted: "Crawler started.",
@@ -73,6 +82,7 @@ export const COPY_TEXT = {
   },
   errors: {
     failedToSaveAiConfig: "Failed to save AI config",
+    failedToSavePrioritizationConfig: "Failed to save prioritization config",
     failedToResetDebug: "Failed to reset current tab data",
     failedToCaptureFeedDump: "Failed to capture feed dump",
     failedToBuildPreview: "Failed to build preview",
@@ -82,6 +92,8 @@ export const COPY_TEXT = {
     failedToCancelEnrichment: "Failed to cancel enrichment.",
     failedToStartAiValidation: "Failed to start AI validation.",
     failedToCancelAiValidation: "Failed to cancel AI validation.",
+    failedToStartAiPrioritization: "Failed to start AI prioritization.",
+    failedToCancelAiPrioritization: "Failed to cancel AI prioritization.",
     failedToUpdateTarget: "Failed to update target.",
     failedToStartCrawler: "Failed to start crawler.",
     failedToResumeFullRun: "Failed to resume Run Full.",
@@ -113,6 +125,24 @@ export const COPY_TEXT = {
       `AI validation chunk waiting ${seconds}s before retry due to provider overload.`,
     cancellationRequested: "AI validation cancellation requested.",
   },
+  prioritization: {
+    validationIncomplete: "Wait for AI validation to finish before running prioritization.",
+    noCandidates: "No interested posts to prioritize.",
+    configNeedsAttention: "AI prioritization config needs attention.",
+    startingBulkRun: "Starting AI prioritization bulk run.",
+    prioritizationStarted: (posts) => `AI prioritization started for ${posts} posts.`,
+    prioritizationCompleted: (selectedCount, totalPosts) =>
+      `AI prioritization completed. selected: ${selectedCount} / ${totalPosts}.`,
+    running: "Running AI prioritization.",
+    backingOff: (seconds) =>
+      `AI prioritization waiting ${seconds}s before retry due to provider overload.`,
+    cancelled: "AI prioritization was cancelled.",
+    cancellationRequested: "AI prioritization cancellation requested.",
+    failed: "AI prioritization failed.",
+    failedToStart: "Failed to start AI prioritization.",
+    failedToCancel: "Failed to cancel AI prioritization.",
+    completionForRunFull: "AI validation completed. Run Full starting prioritization.",
+  },
   enrichment: {
     starting: "Starting author enrichment.",
     completed: "Enrichment completed.",
@@ -131,6 +161,7 @@ export const COPY_TEXT = {
       `Start completed with ${count} posts. Run Full starting enrichment.`,
     runningEnrichment: "Run Full running enrichment.",
     runningAiValidation: "Run Full running AI validation.",
+    runningPrioritization: "Run Full running prioritization.",
     stoppedDuring: (stage) => `Run Full stopped during ${stage}. Press Resume to continue.`,
     stoppedBecauseZeroPosts: "Run Full stopped because Start captured 0 posts.",
     stoppedBecauseFeedUnavailable: "Run Full stopped because the LinkedIn feed is unavailable.",
@@ -138,13 +169,18 @@ export const COPY_TEXT = {
     failedToStartCrawler: "Run Full could not start crawling.",
     failedToStartEnrichment: "Run Full could not start enrichment.",
     failedToStartAiValidation: "Run Full could not start AI validation.",
+    failedToStartAiPrioritization: "Run Full could not start AI prioritization.",
     stoppedBecauseEnrichmentFailed: "Run Full stopped because enrichment failed.",
     stoppedBecauseAiValidationFailed: "Run Full stopped because AI validation failed.",
+    stoppedBecauseAiPrioritizationFailed: "Run Full stopped because AI prioritization failed.",
     stopRequestedDuringEnrichment: "Run Full stop requested during enrichment.",
     stopRequestedDuringAiValidation: "Run Full stop requested during AI validation.",
+    stopRequestedDuringPrioritization: "Run Full stop requested during prioritization.",
+    completedAfterPrioritization: "Run Full completed. Prioritization is complete.",
   },
 };
 
 export function getAiDefaultSystemInstruction() {
   return DEFAULT_GEMINI_SYSTEM_INSTRUCTION;
 }
+
